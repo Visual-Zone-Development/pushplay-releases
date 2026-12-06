@@ -15,4 +15,10 @@ Prefer to install by hand? See [pushplay.gg/download](https://pushplay.gg/downlo
 
 Want to make games for it? Start with the [games template](https://github.com/Visual-Zone-Development/pushplay-games).
 
-This repo only holds releases; they're published automatically.
+## How releases are made
+
+This repo holds the releases and the workflow that builds them (`.github/workflows/release.yml`). The launcher's source is private; the workflow checks it out with a read-only key, builds the Linux AppImage, the Windows installer and the macOS dmgs, signs each one and publishes them here as one release. Every build carries a signature (`.minisig`) that installed copies check before they update.
+
+`release-request.json` is how a release is asked for without pressing a button: a change to it pushed on a `claude/**` branch starts a build of the source branch it names. Pull requests never start a build.
+
+The workflow's two secrets (the source key and the update signing key) are set up once with `scripts/setup-release-secrets.sh`, run by an owner on their own computer.

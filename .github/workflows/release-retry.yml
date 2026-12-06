@@ -1,0 +1,46 @@
+# Re-runs a Release run whose jobs GitHub never started: when no hosted runner is free (macOS
+# arm64 runs short), a job waits about 15 minutes and is cancelled with "The job was not acquired
+# by Runner". Publishing needs every platform, so one starved job means no release at all.
+#
+# Only that cause is retried, read from the jobs' annotations: a real build failure, or a run
+# someone cancelled, is left alone. At most two retries (attempt 3), each re-running just the
+# failed jobs, so builds that passed are reused.
+name: Release retry
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    if: >-
+      contains(fromJSON('["workflow_dispatch", "push"]'), github.event.workflow_run.event) &&
+      contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion) &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run jobs that never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          starved=""
+          for job in $(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" --jq '.jobs[] | select(.conclusion == "cancelled" or .conclusion == "failure") | .id'); do
+            if gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message' | grep -q 'not acquired by Runner'; then
+              starved="$starved $job"
+            fi
+          done
+          if [ -z "$starved" ]; then
+            echo "Attempt $ATTEMPT failed for another reason; not retrying."
+            exit 0
+          fi
+          echo "::notice::No runner picked up job(s)$starved in attempt $ATTEMPT; re-running the failed jobs."
+          gh run rerun "$RUN_ID" --repo "$REPO" --failed
