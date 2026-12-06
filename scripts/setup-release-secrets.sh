@@ -198,11 +198,22 @@ finish() {
 # the whole file before the first prompt, so an edit mid-run can't break it.
 # ──────────────────────────────────────────────────────────────────────────
 
+# set_var_repo NAME VALUE sets a variable on the releases repo, wherever this is run from.
+set_var_repo() {
+  if gh variable set "$1" --repo "$RELEASES_REPO" --body "$2" >/dev/null 2>&1; then
+    printf '  %s✓ set%s GitHub variable %s\n' "$GREEN" "$RESET" "$1"
+  else
+    SKIPPED+=("GitHub variable $1 on $RELEASES_REPO")
+  fi
+}
+
 run_wizard() {
 
 TOTAL_STAGES=4
 RELEASES_REPO="Visual-Zone-Development/pushplay-releases"
 SOURCE_REPO="Visual-Zone-Development/pushplay"
+# The GitHub App the build reads the source with (its slug).
+SOURCE_APP="pushplay-releases-build"
 # updateSigningKey in the source repo's packages/shared/src/brand.json.
 UPDATE_PUBLIC_KEY="RWQtMJddfR0tJ8HSbRtgEdSyF29npjrIqcSlG9jvmohZ+/V/gOfc93dh"
 
@@ -224,27 +235,41 @@ printf '  %s✓%s gh is signed in and can see both repos\n' "$GREEN" "$RESET"
 pause
 
 # ── 2 ─────────────────────────────────────────────────────────────────────
-stage "A read-only key so the build can fetch the source"
-say "Makes a new key pair on this computer. The public half goes on $SOURCE_REPO"
-say "as a read-only deploy key; the private half becomes the SOURCE_DEPLOY_KEY"
-say "secret on $RELEASES_REPO. The local copy is deleted straight after."
-if gh secret list --repo "$RELEASES_REPO" 2>/dev/null | grep -q '^SOURCE_DEPLOY_KEY'; then
-  note "SOURCE_DEPLOY_KEY is already set."
-  if ! confirm "Replace it with a new key?"; then SKIP_KEY=1; fi
-fi
-if [[ -z "${SKIP_KEY:-}" ]] && confirm "Create the deploy key and the secret now?"; then
-  keydir=$(mktemp -d)
-  trap 'rm -rf "$keydir"' EXIT
-  ssh-keygen -q -t ed25519 -N "" -C "pushplay-releases build (read-only)" -f "$keydir/key"
-  gh repo deploy-key add "$keydir/key.pub" --repo "$SOURCE_REPO" --title "pushplay-releases build ($(date +%Y-%m-%d))"
-  gh secret set SOURCE_DEPLOY_KEY --repo "$RELEASES_REPO" < "$keydir/key"
-  rm -rf "$keydir"
-  WRITTEN_SECRET+=("SOURCE_DEPLOY_KEY")
-  printf '  %s✓%s deploy key added (read-only) and SOURCE_DEPLOY_KEY set\n' "$GREEN" "$RESET"
-  note "An older 'pushplay-releases build' key, if any, can be deleted at:"
-  note "https://github.com/$SOURCE_REPO/settings/keys"
-elif [[ -z "${SKIP_KEY:-}" ]]; then
-  SKIPPED+=("SOURCE_DEPLOY_KEY on $RELEASES_REPO (the release can't fetch the source without it)")
+stage "Read-only access so the build can fetch the source"
+say "The organization keeps deploy keys turned off, so the build reads $SOURCE_REPO"
+say "through the \"$SOURCE_APP\" GitHub App: installed on that repo only, with"
+say "read-only Contents. Each run gets an hour-long token from it."
+app_url="https://github.com/organizations/${RELEASES_REPO%%/*}/settings/apps/$SOURCE_APP"
+if ! gh api "/apps/$SOURCE_APP" >/dev/null 2>&1; then
+  warn "The App doesn't exist yet. Create it at:"
+  note "https://github.com/organizations/${RELEASES_REPO%%/*}/settings/apps/new"
+  note "Name \"pushplay-releases build\", webhook off, Repository permissions → Contents:"
+  note "Read-only, installable only on this account. Then Install App → Only select"
+  note "repositories → ${SOURCE_REPO#*/}. Run this wizard again afterwards."
+  SKIPPED+=("the $SOURCE_APP GitHub App (the release can't fetch the source without it)")
+else
+  client_id=$(gh api "/apps/$SOURCE_APP" --jq .client_id)
+  set_var_repo SOURCE_APP_CLIENT_ID "$client_id"
+  if gh secret list --repo "$RELEASES_REPO" 2>/dev/null | grep -q '^SOURCE_APP_PRIVATE_KEY'; then
+    note "SOURCE_APP_PRIVATE_KEY is already set."
+    confirm "Replace it with a new private key?" || SKIP_KEY=1
+  fi
+  if [[ -z "${SKIP_KEY:-}" ]]; then
+    step "On the page that opens: Key pairs → New key. It downloads a .pem file."
+    open_url "$app_url/key_pairs"
+    PEM_PATH=""
+    read -e -r -p "  Path to the downloaded .pem [empty to skip]: " PEM_PATH || true
+    PEM_PATH="${PEM_PATH/#\~/$HOME}"
+    if [[ -n "$PEM_PATH" && -f "$PEM_PATH" ]]; then
+      gh secret set SOURCE_APP_PRIVATE_KEY --repo "$RELEASES_REPO" < "$PEM_PATH"
+      rm -f "$PEM_PATH"
+      WRITTEN_SECRET+=("SOURCE_APP_PRIVATE_KEY")
+      printf '  %s✓%s SOURCE_APP_PRIVATE_KEY set and the .pem deleted\n' "$GREEN" "$RESET"
+      note "Older keys, if any, can be deleted on the same page."
+    else
+      SKIPPED+=("SOURCE_APP_PRIVATE_KEY on $RELEASES_REPO (the release can't fetch the source without it)")
+    fi
+  fi
 fi
 pause
 
