@@ -16,8 +16,11 @@
 # Versions count up on their own: the next patch after the latest release here. To start a new
 # line (0.5.0, 1.0.0), set "version" in the source repo's apps/launcher/package.json first.
 #
-# Secrets (Settings → Secrets and variables → Actions):
-#   SOURCE_DEPLOY_KEY   the private half of a read-only deploy key on the source repo.
+# Settings → Secrets and variables → Actions:
+#   SOURCE_APP_CLIENT_ID    (variable) the Client ID of the "pushplay-releases build" GitHub App,
+#                           installed on the source repo only, with read-only Contents. The org
+#                           keeps deploy keys turned off, so the source is read with the App.
+#   SOURCE_APP_PRIVATE_KEY  (secret) a private key (.pem) generated for that App.
 #   MINISIGN_KEY        the contents of a minisign secret key with no password (minisign -G -W).
 #                       Its public key is updateSigningKey in the source's brand.json. Installed
 #                       launchers verify the signature before installing an update and refuse
@@ -67,12 +70,13 @@ jobs:
       dry_run: ${{ steps.request.outputs.dry_run }}
       version: ${{ steps.version.outputs.version }}
     steps:
-      - name: Check for the source key
+      - name: Check for the source App
         env:
-          SOURCE_DEPLOY_KEY: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          CLIENT_ID: ${{ vars.SOURCE_APP_CLIENT_ID }}
+          PRIVATE_KEY: ${{ secrets.SOURCE_APP_PRIVATE_KEY }}
         run: |
-          if [ -z "$SOURCE_DEPLOY_KEY" ]; then
-            echo "::error::Add the SOURCE_DEPLOY_KEY secret: the private half of a read-only deploy key on $SOURCE_REPO."
+          if [ -z "$CLIENT_ID" ] || [ -z "$PRIVATE_KEY" ]; then
+            echo "::error::Set the SOURCE_APP_CLIENT_ID variable and SOURCE_APP_PRIVATE_KEY secret for the pushplay-releases build GitHub App, which reads $SOURCE_REPO."
             exit 1
           fi
 
@@ -101,11 +105,23 @@ jobs:
           echo "dry_run=$dry_run" >> "$GITHUB_OUTPUT"
           echo "Building $ref (dry run: $dry_run)."
 
+      # A read-only token for the source repo, from the pushplay-releases build GitHub App
+      # (installed on that repo only). It lasts an hour and is revoked when the job ends.
+      - name: Get a token for the source repo
+        id: source-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SOURCE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SOURCE_APP_PRIVATE_KEY }}
+          owner: Visual-Zone-Development
+          repositories: pushplay
+          permission-contents: read
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ env.SOURCE_REPO }}
           ref: ${{ steps.request.outputs.ref }}
-          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          token: ${{ steps.source-token.outputs.token }}
           persist-credentials: false
 
       # Every later job builds this exact commit, even if the branch moves meanwhile.
@@ -162,11 +178,23 @@ jobs:
     # Notarization waits on Apple, and a new team's first submissions can take an hour or more.
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 150 || 30 }}
     steps:
+      # A read-only token for the source repo, from the pushplay-releases build GitHub App
+      # (installed on that repo only). It lasts an hour and is revoked when the job ends.
+      - name: Get a token for the source repo
+        id: source-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SOURCE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SOURCE_APP_PRIVATE_KEY }}
+          owner: Visual-Zone-Development
+          repositories: pushplay
+          permission-contents: read
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ env.SOURCE_REPO }}
           ref: ${{ needs.version.outputs.sha }}
-          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          token: ${{ steps.source-token.outputs.token }}
           persist-credentials: false
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -234,11 +262,23 @@ jobs:
     permissions:
       contents: write
     steps:
+      # A read-only token for the source repo, from the pushplay-releases build GitHub App
+      # (installed on that repo only). It lasts an hour and is revoked when the job ends.
+      - name: Get a token for the source repo
+        id: source-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SOURCE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SOURCE_APP_PRIVATE_KEY }}
+          owner: Visual-Zone-Development
+          repositories: pushplay
+          permission-contents: read
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ env.SOURCE_REPO }}
           ref: ${{ needs.version.outputs.sha }}
-          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          token: ${{ steps.source-token.outputs.token }}
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
