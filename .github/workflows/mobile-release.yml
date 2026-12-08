@@ -1,0 +1,158 @@
+# Store builds of the PushPlay mobile app, on demand: a signed App Bundle to Google Play's
+# internal testing track and a signed iOS build to TestFlight. The app's source is private
+# (Visual-Zone-Development/pushplay, apps/mobile); it is built here because this repo is public,
+# and GitHub doesn't bill a public repo's Actions minutes (the iOS job's cost ten times a Linux
+# one in a private repo). The steps are the shared ones every Visual Zone mobile app uses
+# (Visual-Zone-Development/mobile-ci; its README is the process, the versions and the settings).
+#
+# Two ways to start a build:
+#
+#   Run workflow   Actions → Mobile release → Run workflow (the owner's button).
+#   A request      Change mobile-request.json on a claude/** branch and push it, with
+#                  "kind": "release". "ref" is the source branch to build, "version" is the
+#                  version (say 1.1.0) or empty for the next patch, and "requested" is the time
+#                  of asking (it only has to change).
+#
+# Each build tags this repo `mobile-v<x.y.z>`, which is how the next version is counted. The tags
+# before 1.0.24 are on the source repo, where the app was built until then.
+#
+# Nothing here submits for review or publishes to production: promoting a build is the owner's
+# step in each console. This repo's logs are public, and nothing here runs for a pull request,
+# so a fork can never reach the secrets.
+name: Mobile release
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Source branch, tag or commit to build'
+        default: main
+      version:
+        description: 'Version to build, e.g. 1.1.0. Empty: the newest version, patch plus one'
+        required: false
+  push:
+    branches: ['claude/**']
+    paths: [mobile-request.json]
+
+permissions:
+  contents: write # the run tags this repo with the version
+
+concurrency:
+  group: mobile-release
+  cancel-in-progress: false
+
+env:
+  SOURCE_REPO: pushplay
+  KIND: release
+
+jobs:
+  # What to build: the button's inputs, or mobile-request.json as pushed. The branch is resolved to
+  # one commit here, so every job builds the same source even if the branch moves meanwhile.
+  request:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      go: ${{ steps.request.outputs.go }}
+      ref: ${{ steps.request.outputs.ref }}
+      sha: ${{ steps.source.outputs.sha }}
+      distribute: ${{ steps.request.outputs.distribute }}
+      ios_check: ${{ steps.request.outputs.ios_check }}
+      version: ${{ steps.request.outputs.version }}
+    steps:
+      - name: Read the request
+        id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_DISTRIBUTE: ${{ inputs.distribute }}
+          INPUT_IOS_CHECK: ${{ inputs.ios_check }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$EVENT" = push ]; then
+            gh api "repos/$GITHUB_REPOSITORY/contents/mobile-request.json?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw' > request.json
+            kind=$(jq -r '.kind // ""' request.json)
+            ref=$(jq -r '.ref // "main"' request.json)
+            distribute=$(jq -r 'if .distribute == true then "true" else "false" end' request.json)
+            ios_check=$(jq -r 'if .iosCheck == true then "true" else "false" end' request.json)
+            version=$(jq -r '.version // ""' request.json)
+          else
+            kind=$KIND
+            ref=${INPUT_REF:-main}
+            distribute=${INPUT_DISTRIBUTE:-false}
+            ios_check=${INPUT_IOS_CHECK:-false}
+            version=${INPUT_VERSION:-}
+          fi
+          if [ "$kind" != "$KIND" ]; then
+            echo "The request is for a \"$kind\" build, not this workflow's ($KIND): nothing to do."
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! printf '%s' "$ref" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$'; then
+            echo "::error::\"ref\" must be a branch, tag or commit of the source repo."
+            exit 1
+          fi
+          if [ -n "$version" ] && ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]{1,3}\.[0-9]{1,3}$'; then
+            echo "::error::\"version\" must look like 1.2.0, or be empty for the next patch."
+            exit 1
+          fi
+          {
+            echo "go=true"
+            echo "ref=$ref"
+            echo "distribute=$distribute"
+            echo "ios_check=$ios_check"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Get a token for the source repo
+        id: source-token
+        if: steps.request.outputs.go == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SOURCE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SOURCE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ env.SOURCE_REPO }}
+          permission-contents: read
+
+      - name: Find the source commit
+        id: source
+        if: steps.request.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ steps.source-token.outputs.token }}
+          REF: ${{ steps.request.outputs.ref }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY_OWNER/$SOURCE_REPO/commits/$REF" --jq .sha)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Building $REF at ${sha:0:7}."
+
+  release:
+    needs: request
+    if: needs.request.outputs.go == 'true'
+    uses: Visual-Zone-Development/mobile-ci/.github/workflows/release.yml@main
+    with:
+      slug: pushplay
+      package_name: gg.pushplay.app
+      cap_dir: apps/mobile
+      web_build: npm run build -w apps/mobile
+      version: ${{ needs.request.outputs.version }}
+      # The app was tagged in the source repo up to mobile-v1.0.23; this repo's count starts after it.
+      first_version: '1.0.24'
+      source_repository: pushplay
+      source_ref: ${{ needs.request.outputs.sha }}
+      source_app_client_id: ${{ vars.SOURCE_APP_CLIENT_ID }}
+    # Named one by one: the shared workflow gets what it needs, not this repo's other secrets.
+    secrets:
+      SOURCE_APP_PRIVATE_KEY: ${{ secrets.SOURCE_APP_PRIVATE_KEY }}
+      ANDROID_UPLOAD_KEYSTORE_BASE64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
+      ANDROID_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
+      ANDROID_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+      ANDROID_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
+      PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+      FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
