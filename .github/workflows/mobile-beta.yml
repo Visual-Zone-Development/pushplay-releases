@@ -1,0 +1,154 @@
+# Test builds of the PushPlay mobile app: the "PushPlay Beta" Android app, sent to testers through
+# Firebase App Distribution when asked. The app's source is private (Visual-Zone-Development/pushplay,
+# apps/mobile); it is built here because this repo is public, and GitHub doesn't bill a public
+# repo's Actions minutes. The steps are the shared ones every Visual Zone mobile app uses
+# (Visual-Zone-Development/mobile-ci; its README is the process and the settings).
+#
+# Two ways to start a build:
+#
+#   Run workflow   Actions → Mobile beta → Run workflow (the owner's button).
+#   A request      Change mobile-request.json on a claude/** branch and push it, with "kind": "beta" (the file's empty "kind" asks for nothing).
+#                  This is how a Claude cloud session builds: it can push a branch but can't press
+#                  the button. "ref" is the source branch to build, "distribute": true sends the
+#                  build to the tester group, "iosCheck": true also compiles the iOS app for the
+#                  simulator, and "requested" is the time of asking (it only has to change).
+#
+# Nothing builds when the source repo is pushed to: a public repo can't see that.
+#
+# This repo's logs are public, and nothing here runs for a pull request, so a fork can never
+# reach the secrets. Store builds: mobile-release.yml.
+name: Mobile beta
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Source branch, tag or commit to build'
+        default: main
+      distribute:
+        description: 'Also send the build to the Firebase tester group'
+        type: boolean
+        default: false
+      ios_check:
+        description: 'Also compile the iOS app for the simulator'
+        type: boolean
+        default: false
+  push:
+    branches: ['claude/**']
+    paths: [mobile-request.json]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-beta
+  cancel-in-progress: false
+
+env:
+  SOURCE_REPO: pushplay
+  KIND: beta
+
+jobs:
+  # What to build: the button's inputs, or mobile-request.json as pushed. The branch is resolved to
+  # one commit here, so every job builds the same source even if the branch moves meanwhile.
+  request:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      go: ${{ steps.request.outputs.go }}
+      ref: ${{ steps.request.outputs.ref }}
+      sha: ${{ steps.source.outputs.sha }}
+      distribute: ${{ steps.request.outputs.distribute }}
+      ios_check: ${{ steps.request.outputs.ios_check }}
+      version: ${{ steps.request.outputs.version }}
+    steps:
+      - name: Read the request
+        id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_DISTRIBUTE: ${{ inputs.distribute }}
+          INPUT_IOS_CHECK: ${{ inputs.ios_check }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$EVENT" = push ]; then
+            gh api "repos/$GITHUB_REPOSITORY/contents/mobile-request.json?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw' > request.json
+            kind=$(jq -r '.kind // ""' request.json)
+            ref=$(jq -r '.ref // "main"' request.json)
+            distribute=$(jq -r 'if .distribute == true then "true" else "false" end' request.json)
+            ios_check=$(jq -r 'if .iosCheck == true then "true" else "false" end' request.json)
+            version=$(jq -r '.version // ""' request.json)
+          else
+            kind=$KIND
+            ref=${INPUT_REF:-main}
+            distribute=${INPUT_DISTRIBUTE:-false}
+            ios_check=${INPUT_IOS_CHECK:-false}
+            version=${INPUT_VERSION:-}
+          fi
+          if [ "$kind" != "$KIND" ]; then
+            echo "The request is for a \"$kind\" build, not this workflow's ($KIND): nothing to do."
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! printf '%s' "$ref" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$'; then
+            echo "::error::\"ref\" must be a branch, tag or commit of the source repo."
+            exit 1
+          fi
+          if [ -n "$version" ] && ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]{1,3}\.[0-9]{1,3}$'; then
+            echo "::error::\"version\" must look like 1.2.0, or be empty for the next patch."
+            exit 1
+          fi
+          {
+            echo "go=true"
+            echo "ref=$ref"
+            echo "distribute=$distribute"
+            echo "ios_check=$ios_check"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Get a token for the source repo
+        id: source-token
+        if: steps.request.outputs.go == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SOURCE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SOURCE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ env.SOURCE_REPO }}
+          permission-contents: read
+
+      - name: Find the source commit
+        id: source
+        if: steps.request.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ steps.source-token.outputs.token }}
+          REF: ${{ steps.request.outputs.ref }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY_OWNER/$SOURCE_REPO/commits/$REF" --jq .sha)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Building $REF at ${sha:0:7}."
+
+  beta:
+    needs: request
+    if: needs.request.outputs.go == 'true'
+    uses: Visual-Zone-Development/mobile-ci/.github/workflows/beta.yml@main
+    with:
+      slug: pushplay
+      cap_dir: apps/mobile
+      web_build: npm run build -w apps/mobile
+      firebase_app_id: ${{ vars.FIREBASE_BETA_APP_ID }}
+      distribute: ${{ needs.request.outputs.distribute == 'true' }}
+      ios_check: ${{ needs.request.outputs.ios_check == 'true' }}
+      source_repository: pushplay
+      source_ref: ${{ needs.request.outputs.sha }}
+      source_ref_name: ${{ needs.request.outputs.ref }}
+      source_app_client_id: ${{ vars.SOURCE_APP_CLIENT_ID }}
+    # Named one by one: the shared workflow gets what it needs, not this repo's other secrets.
+    secrets:
+      SOURCE_APP_PRIVATE_KEY: ${{ secrets.SOURCE_APP_PRIVATE_KEY }}
+      ANDROID_TEST_KEYSTORE_BASE64: ${{ secrets.ANDROID_TEST_KEYSTORE_BASE64 }}
+      ANDROID_TEST_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_TEST_KEYSTORE_PASSWORD }}
+      FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}

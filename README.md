@@ -22,3 +22,11 @@ This repo holds the releases and the workflow that builds them (`.github/workflo
 `release-request.json` is how a release is asked for without pressing a button: a change to it pushed on a `claude/**` branch starts a build of the source branch it names. Pull requests never start a build.
 
 The App's private key and the update signing key are set up once with `scripts/setup-release-secrets.sh`, run by an owner on their own computer.
+
+## Mobile builds
+
+The PushPlay phone app is built here too, for the same reason: `mobile-beta.yml` makes the Android test build (and sends it to testers when asked), and `mobile-release.yml` sends a signed build to Google Play's internal testing track and to TestFlight. Both use the shared steps in [mobile-ci](https://github.com/Visual-Zone-Development/mobile-ci) and read the private source with the same read-only App. Each store build tags this repo `mobile-v<x.y.z>`.
+
+`mobile-request.json` asks for one without pressing a button: set `kind` to `beta` or `release` and `requested` to the time, and push it on a `claude/**` branch. As committed, its empty `kind` asks for nothing.
+
+The app's signing keys and store keys are entered once with `scripts/setup-mobile-secrets.sh`.
