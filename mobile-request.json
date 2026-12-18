@@ -1,8 +1,8 @@
 {
-  "kind": "",
-  "ref": "main",
-  "distribute": false,
-  "iosCheck": false,
+  "kind": "beta",
+  "ref": "claude/laughing-heisenberg-wmrv4d",
+  "distribute": true,
+  "iosCheck": true,
   "version": "",
-  "requested": ""
+  "requested": "2026-12-18T20:00:50Z"
 }

@@ -1,5 +1,5 @@
 {
-  "ref": "main",
-  "dryRun": false,
-  "requested": ""
+  "ref": "claude/laughing-heisenberg-wmrv4d",
+  "dryRun": true,
+  "requested": "2026-12-18T20:00:50Z"
 }
